@@ -136,11 +136,12 @@ async def cognify_rollback_handler(
 
     With ``keep_completed_data`` the documents the run marked complete keep their
     artifacts and their completed status; only the run's unfinished work is
-    removed. Startup recovery uses that: the run is closed hours later, and a
-    later run may already have trusted those completed documents and skipped
-    them, so deleting them would leave the dataset with holes nothing refills.
-    The inline failure path keeps the default, whole-run rollback: there the
-    redo is immediate.
+    removed. Startup recovery and cognify's inline failure path both ask for
+    that. For recovery, a later run may already have trusted those completed
+    documents and skipped them, so deleting them would leave the dataset with
+    holes nothing refills. Inline, it keeps one failing document from undoing
+    the finished ones. Documents are only marked complete under incremental
+    loading, so without it the whole run is still rolled back.
     """
     dataset_id = getattr(dataset, "id", None)
     if not dataset_id or not pipeline_run_id:

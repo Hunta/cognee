@@ -1,4 +1,4 @@
-"""Vector store compaction at the end of a cognify run. Best-effort by contract."""
+"""Vector store compaction at the end of a cognify run, completed or failed. Best-effort by contract."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ async def compact_vector_store() -> dict | None:
 
     Adapters that reclaim nothing on their own (LanceDB) implement ``compact``;
     for the rest it is ``VectorDBInterface``'s no-op. A failure here must never
-    fail the cognify run that already succeeded: it is logged and swallowed.
+    change the outcome of the cognify run: it is logged and swallowed.
 
     Cancellation is the one thing not swallowed, but it is not allowed to leave
     the pass running either: in local mode the compaction runs in a thread and

@@ -1,9 +1,8 @@
-"""``run_tasks(after_run_completed=...)``: a hook for work after a run is done.
+"""``run_tasks(after_run_finished=...)``: a hook for work after a run is done.
 
 Cognify uses it to compact the vector store (``compact_vector_store``). The
-hook must run only for a completed run, only once the run is recorded and
-reported complete, and it must never be able to turn a completed run into a
-failed or rolled-back one.
+hook must run after a completed run and after a failed one, only once the run is
+recorded and reported, and it must never be able to change the run's outcome.
 """
 
 import ast
@@ -19,7 +18,10 @@ import cognee
 import cognee.api.v1.cognify.cognify  # registers the module in sys.modules
 import cognee.modules.pipelines.operations.run_tasks as run_tasks_module
 from cognee.infrastructure.databases.vector.compact_vector_store import compact_vector_store
-from cognee.modules.pipelines.models.PipelineRunInfo import PipelineRunCompleted
+from cognee.modules.pipelines.models.PipelineRunInfo import (
+    PipelineRunCompleted,
+    PipelineRunErrored,
+)
 
 cognify_module = sys.modules["cognee.api.v1.cognify.cognify"]
 
@@ -67,7 +69,7 @@ async def test_hook_runs_once_after_the_run_is_reported_complete(monkeypatch, ru
         data=["item"],
         user=SimpleNamespace(id=uuid4(), tenant_id=None),
         pipeline_name="cognify_pipeline",
-        after_run_completed=hook,
+        after_run_finished=hook,
     ):
         if isinstance(event, PipelineRunCompleted):
             order.append("yielded_complete")
@@ -78,18 +80,57 @@ async def test_hook_runs_once_after_the_run_is_reported_complete(monkeypatch, ru
 
 
 @pytest.mark.asyncio
-async def test_hook_is_not_called_for_a_failed_run(monkeypatch, runner_plumbing):
+async def test_hook_runs_once_after_a_failed_run_is_recorded(monkeypatch, runner_plumbing):
     async def failing_item(*args, **kwargs):
         raise RuntimeError("extraction failed")
 
     dataset, logs = _setup(monkeypatch, runner_plumbing, failing_item)
+    order = []
+    logs.error.side_effect = lambda *a, **k: order.append("logged_error")
+
+    async def rollback(**kwargs):
+        order.append("rollback")
+
+    async def hook():
+        order.append("hook")
+
+    with pytest.raises(RuntimeError, match="extraction failed"):
+        await _drive(dataset, rollback_handler=rollback, after_run_finished=hook)
+
+    assert order == ["rollback", "logged_error", "hook"]
+
+
+@pytest.mark.asyncio
+async def test_hook_runs_after_a_run_with_an_errored_item(monkeypatch, runner_plumbing):
+    async def errored_item(*args, **kwargs):
+        return {
+            "run_info": PipelineRunErrored(
+                pipeline_run_id=uuid4(), dataset_id=uuid4(), dataset_name="hook_ds"
+            )
+        }
+
+    dataset, logs = _setup(monkeypatch, runner_plumbing, errored_item)
     hook = AsyncMock()
 
-    with pytest.raises(RuntimeError):
-        await _drive(dataset, after_run_completed=hook)
+    await _drive(dataset, after_run_finished=hook)
 
     assert logs.error.await_count == 1
-    hook.assert_not_awaited()
+    hook.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_failing_hook_does_not_replace_the_failed_runs_error(monkeypatch, runner_plumbing):
+    async def failing_item(*args, **kwargs):
+        raise RuntimeError("extraction failed")
+
+    dataset, logs = _setup(monkeypatch, runner_plumbing, failing_item)
+    hook = AsyncMock(side_effect=RuntimeError("compaction exploded"))
+
+    with pytest.raises(RuntimeError, match="extraction failed"):
+        await _drive(dataset, after_run_finished=hook)
+
+    assert logs.error.await_count == 1
+    hook.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio
@@ -103,7 +144,7 @@ async def test_failing_hook_raises_without_failing_or_rolling_back_the_run(
         raise RuntimeError("compaction exploded")
 
     with pytest.raises(RuntimeError, match="compaction exploded"):
-        await _drive(dataset, rollback_handler=rollback, after_run_completed=hook)
+        await _drive(dataset, rollback_handler=rollback, after_run_finished=hook)
 
     assert logs.complete.await_count == 1
     assert logs.error.await_count == 0
@@ -134,7 +175,7 @@ async def test_cognify_compacts_the_vector_store_after_its_run():
         )
 
     (call,) = calls
-    assert call["after_run_completed"] is compact_vector_store
+    assert call["after_run_finished"] is compact_vector_store
 
 
 def test_only_cognify_compacts():

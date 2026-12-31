@@ -45,6 +45,7 @@ from cognee_db_workers.lancedb_compaction import (
     open_as_lance,
     prune_superseded_versions,
 )
+from cognee_db_workers.lancedb_session import lancedb_session
 
 from ..embeddings.EmbeddingGateway import EmbeddingGateway
 from ..models.ScoredResult import ScoredResult
@@ -315,7 +316,9 @@ class LanceDBAdapter(VectorDBInterface):
         # commit under the lock with a re-check. A concurrent ``close()``
         # that ran during our await must NOT be silently overwritten —
         # we discard the new connection and raise instead.
-        new_conn = await lancedb.connect_async(self.url, api_key=self.api_key)
+        new_conn = await lancedb.connect_async(
+            self.url, api_key=self.api_key, session=lancedb_session()
+        )
         stale = None
         # Capture the *winning* connection under the lock. Reading
         # ``self.connection`` after the lock release would race a
