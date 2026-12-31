@@ -58,7 +58,7 @@ async def run_tasks(
     llm_config: LLMConfig | None = None,
     embedding_config: EmbeddingConfig | None = None,
     data_cache: bool = False,
-    after_run_completed: Callable[[], Awaitable[Any]] | None = None,
+    after_run_finished: Callable[[], Awaitable[Any]] | None = None,
 ):
     """Run a pipeline over a dataset as ONE logical run.
 
@@ -69,12 +69,13 @@ async def run_tasks(
     resolved to different lists still share this run's lifecycle — one run
     record, one database context, one rollback, one terminal status.
 
-    ``after_run_completed`` is awaited once the run is recorded and reported
-    complete, still inside this dataset's database context (cognify uses it
-    to compact the vector store, see ``compact_vector_store``). It sits
-    outside the run's error handling: it cannot fail, roll back, or re-mark a
-    run that already completed. An exception it raises propagates to the
-    caller; the run stays recorded as completed.
+    ``after_run_finished`` is awaited once the run is recorded and reported,
+    complete or errored, still inside this dataset's database context (cognify
+    uses it to compact the vector store, see ``compact_vector_store``). It
+    cannot fail, roll back, or re-mark the run. After a completed run an
+    exception it raises propagates to the caller; after a failed run it is
+    logged, so that it does not replace the run's own error. It is not called
+    when the database context never opened or the generator is closed early.
     """
     task_resolver = tasks if callable(tasks) else None
     if not user:
@@ -406,6 +407,12 @@ async def run_tasks(
                     error_message=scrub_error_message(root_error),
                 )
 
+                if database_ready and after_run_finished is not None:
+                    try:
+                        await after_run_finished()
+                    except Exception:
+                        logger.exception("After-run hook errored")
+
                 # In case of error during incremental loading of data just let the user know the pipeline Errored, don't raise error
                 if not isinstance(error, PipelineRunFailedError):
                     raise
@@ -413,5 +420,5 @@ async def run_tasks(
             # Reached only once the completed run's event has been consumed: a
             # close at that yield re-raises above (``run_finished``), and the
             # swallowed per-item failure path leaves ``run_finished`` unset.
-            if run_finished and after_run_completed is not None:
-                await after_run_completed()
+            if run_finished and after_run_finished is not None:
+                await after_run_finished()

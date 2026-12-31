@@ -49,10 +49,12 @@ def _get_connection(registry: HandleRegistry):
 async def _op_connect(registry: HandleRegistry, req: Request) -> None:
     import lancedb
 
+    from cognee_db_workers.lancedb_session import lancedb_session
+
     url = req.kwargs["url"]
     api_key = req.kwargs.get("api_key")
 
-    connection = await lancedb.connect_async(url, api_key=api_key)
+    connection = await lancedb.connect_async(url, api_key=api_key, session=lancedb_session())
     registry.register_at(_CONNECTION_HANDLE, connection)  # fixed singleton slot
 
 

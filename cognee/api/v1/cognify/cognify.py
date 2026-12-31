@@ -1,5 +1,6 @@
 import asyncio
 import warnings
+from functools import partial
 from typing import Literal
 from uuid import UUID
 
@@ -537,15 +538,16 @@ async def cognify(
                 incremental_loading=incremental_loading,
                 data_per_batch=data_per_batch,
                 needs_llm=needs_llm,
-                rollback_handler=cognify_rollback_handler,
+                # A failed run keeps the documents it finished (see the handler).
+                rollback_handler=partial(cognify_rollback_handler, keep_completed_data=True),
                 llm_config=llm_config,
                 embedding_config=embedding_config,
                 data_cache=data_cache,
                 extras={"graph_extractor": resolved_extractor},
                 # Fold the vector fragments this run wrote, once per dataset,
-                # after the run is recorded complete; bounded per run, so a
-                # bloated store drains over several cognify runs.
-                after_run_completed=compact_vector_store,
+                # after the run is recorded, complete or failed; bounded per
+                # run, so a bloated store drains over several cognify runs.
+                after_run_finished=compact_vector_store,
             )
         except Exception as error:
             # Run-level failures (e.g. an AuthenticationError escaping a task)
