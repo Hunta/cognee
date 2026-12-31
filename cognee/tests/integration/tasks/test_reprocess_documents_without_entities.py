@@ -102,10 +102,10 @@ async def test_empty_documents_are_selected_reset_and_processed_again(tmp_path):
         await cognee.cognify(["reprocess"])
     assert skipped.await_count == 0
 
-    assert await tool.reset_documents(result["datasets"]) == 1  # dry run
+    assert await tool.reset_documents(result) == 1  # dry run
     assert (await tool.select_documents())["totals"]["finished"] == 1
-    assert await tool.reset_documents(result["datasets"], apply=True) == 1
-    assert await tool.reset_documents(result["datasets"], apply=True) == 0
+    assert await tool.reset_documents(result, apply=True) == 1
+    assert await tool.reset_documents(result, apply=True) == 0
 
     rerun = _model(GRAPH)
     with patch("litellm.acompletion", rerun):
@@ -115,3 +115,31 @@ async def test_empty_documents_are_selected_reset_and_processed_again(tmp_path):
     assert await _entity_count() == 1
     totals = (await tool.select_documents())["totals"]
     assert totals["finished"] == 1 and totals["selected"] == 0
+
+
+@pytest.mark.asyncio
+async def test_limited_batches_reach_every_document(tmp_path):
+    await _fresh_dataset(tmp_path)
+    await cognee.add("Daniel Osei leads finance in Porto.", "reprocess")
+    tool = _tool()
+
+    with patch("litellm.acompletion", _model(EMPTY)):
+        await cognee.cognify(["reprocess"])
+
+    selection = await tool.select_documents()
+    ((dataset_id, listed),) = selection["datasets"].items()
+    listed = list(listed)
+    assert len(listed) == 2
+    ids = tmp_path / "ids.json"
+    ids.write_text(json.dumps(selection))
+
+    for batch in (1, 2):
+        assert await tool.reset_from_file(str(ids), apply=True, limit=1) == 1
+        with patch("litellm.acompletion", _model(GRAPH)):
+            await cognee.cognify(["reprocess"])
+        # Each batch takes a document the earlier ones did not.
+        assert (await tool.select_documents())["totals"]["selected"] == 2 - batch
+        assert json.loads(ids.read_text())["reset"][dataset_id] == listed[:batch]
+
+    assert await tool.reset_from_file(str(ids), limit=1) == 0
+    assert await tool.reset_from_file(str(ids)) == 0

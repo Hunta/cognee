@@ -7,6 +7,12 @@ empty graph for it. This tool works in two steps and never calls an LLM:
     reset --ids ids.json         count what would be reset (dry run)
     reset --ids ids.json --apply clear their finished cognify stamp
 
+``--apply`` moves each reset id in ids.json from ``datasets`` to ``reset``, so the
+next ``--limit`` batch takes other documents, also after cognify finished the
+earlier ones again. Keep using the same file between batches: a new ``select``
+starts without that record and lists again any document that still has no entity.
+A reset document whose cognify fails stays unfinished, so the next cognify takes it.
+
 Then run cognify on the dataset as usual. It processes the reset documents and
 skips the rest. No chunk, vector or raw file is deleted.
 
@@ -21,6 +27,8 @@ finished again.
 import argparse
 import asyncio
 import json
+import os
+from collections.abc import Callable
 from uuid import UUID
 
 from sqlalchemy import select
@@ -97,12 +105,19 @@ async def select_documents() -> dict:
 
 
 async def reset_documents(
-    datasets: dict[str, list[str]], apply: bool = False, limit: int | None = None
+    selection: dict,
+    apply: bool = False,
+    limit: int | None = None,
+    save: Callable[[dict], None] | None = None,
 ) -> int:
-    """Reset the listed documents that are still marked finished, at most ``limit``."""
+    """Reset the listed documents that are still marked finished, at most ``limit``.
+
+    With ``apply``, each reset id is moved from ``selection["datasets"]`` to
+    ``selection["reset"]`` and ``save`` is called, so it is not taken twice.
+    """
     count = 0
-    for dataset_id, data_ids in datasets.items():
-        for data_id in data_ids:
+    for dataset_id, data_ids in selection["datasets"].items():
+        for data_id in list(data_ids):
             if limit is not None and count >= limit:
                 return count
             async with get_relational_engine().get_async_session() as session:
@@ -111,8 +126,25 @@ async def reset_documents(
                 continue
             if apply:
                 await reset_data_pipeline_status(data.id, UUID(dataset_id), (PIPELINE,))
+                data_ids.remove(data_id)
+                selection.setdefault("reset", {}).setdefault(dataset_id, []).append(data_id)
+                if save:
+                    save(selection)
             count += 1
     return count
+
+
+def _write(path: str, selection: dict) -> None:
+    # Replaced in one step: an interrupted write must not lose the record.
+    with open(f"{path}.tmp", "w", encoding="utf-8") as handle:
+        json.dump(selection, handle)
+    os.replace(f"{path}.tmp", path)
+
+
+async def reset_from_file(path: str, apply: bool = False, limit: int | None = None) -> int:
+    with open(path, encoding="utf-8") as handle:
+        selection = json.load(handle)
+    return await reset_documents(selection, apply, limit, save=lambda new: _write(path, new))
 
 
 def _positive(value: str) -> int:
@@ -134,13 +166,10 @@ def main() -> None:
 
     if args.command == "select":
         result = asyncio.run(select_documents())
-        with open(args.out, "w", encoding="utf-8") as handle:
-            json.dump(result, handle)
+        _write(args.out, result)
         print(json.dumps(result["totals"]))
     else:
-        with open(args.ids, encoding="utf-8") as handle:
-            datasets = json.load(handle)["datasets"]
-        count = asyncio.run(reset_documents(datasets, apply=args.apply, limit=args.limit))
+        count = asyncio.run(reset_from_file(args.ids, apply=args.apply, limit=args.limit))
         print(f"{'reset' if args.apply else 'would reset'}: {count}")
 
 
