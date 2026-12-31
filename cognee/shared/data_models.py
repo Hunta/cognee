@@ -3,11 +3,32 @@
 from enum import Enum, auto
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from cognee.infrastructure.llm.config import (
     get_llm_config,
 )
+
+
+def _reject_reply_without_graph(data: Any, info: ValidationInfo) -> Any:
+    """Refuse a reply that has neither a ``nodes`` nor an ``edges`` key.
+
+    A model can echo the JSON schema back instead of filling it. Both lists have
+    defaults and unknown keys are ignored, so that reply would pass as an empty
+    graph. Raising here makes the LLM adapter ask again and then fail. Empty lists
+    are a valid answer, and so is ``KnowledgeGraph()`` built in code.
+    """
+    if (
+        isinstance(data, dict)
+        and (data or info.mode == "json")
+        and not {"nodes", "edges"} & data.keys()
+    ):
+        raise ValueError(
+            "The reply has neither 'nodes' nor 'edges'. Return the extracted graph "
+            "itself, not the JSON schema that describes it."
+        )
+    return data
+
 
 if get_llm_config().llm_provider.lower() == "gemini":
     """
@@ -44,6 +65,8 @@ if get_llm_config().llm_provider.lower() == "gemini":
         description: str
         nodes: list[Node] = Field(..., default_factory=list)
         edges: list[Edge] = Field(..., default_factory=list)
+
+        _require_graph = model_validator(mode="before")(_reject_reply_without_graph)
 else:
 
     class Node(BaseModel):
@@ -75,6 +98,8 @@ else:
 
         nodes: list[Node] = Field(..., default_factory=list)
         edges: list[Edge] = Field(..., default_factory=list)
+
+        _require_graph = model_validator(mode="before")(_reject_reply_without_graph)
 
 
 class GraphQLQuery(BaseModel):
