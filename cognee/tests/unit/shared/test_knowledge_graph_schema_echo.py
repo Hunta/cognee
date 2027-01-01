@@ -102,7 +102,7 @@ async def test_native_schema_echo_is_retried_with_the_reason_and_then_fails(monk
     with pytest.raises(ValidationError, match="neither 'nodes' nor 'edges'"):
         await _extract_native(completion)
 
-    # Three self-correcting calls in each of the two attempts.
-    assert completion.await_count == 6
+    # Three self-correcting calls; the transient-error retry does not repeat them.
+    assert completion.await_count == 3
     second_call = completion.await_args_list[1].kwargs["messages"][1]["content"]
     assert "neither 'nodes' nor 'edges'" in second_call
