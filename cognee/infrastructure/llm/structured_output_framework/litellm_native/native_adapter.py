@@ -479,6 +479,10 @@ class NativeLiteLLMAdapter:
                 LLMPaymentRequiredError,
                 # A cancelled task must propagate, not be retried.
                 asyncio.CancelledError,
+                # The JSON fallback has already asked _MAX_VALIDATION_RETRIES
+                # times with the error fed back. Repeating that under the 240s
+                # floor holds the model for minutes on one bad input.
+                ValidationError,
             )
         ),
         before_sleep=before_sleep_log(logger, logging.WARNING),
