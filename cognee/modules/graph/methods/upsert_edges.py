@@ -51,6 +51,9 @@ async def upsert_edges(
                     str(tenant_id)
                     + str(user_id)
                     + str(dataset_id)
+                    # One row per document, as for nodes: a document that shares
+                    # an edge keeps it when another document is rolled back.
+                    + str(data_id)
                     + str(edge[0])
                     + str(sanitized_edge_text)
                     + str(edge[1]),
