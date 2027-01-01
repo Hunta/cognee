@@ -70,6 +70,30 @@ observe = get_observe()
 _JSON_FENCE_RE = re.compile(r"\A\s*```(?:json)?\s*\n?(.*?)\n?\s*```\s*\Z", re.DOTALL)
 
 
+def _first_json_object(text: str) -> str:
+    """Return the largest complete JSON object or array in ``text``, ignoring surrounding text.
+
+    Some models answer with an early placeholder JSON value and put the real answer later, or
+    add prose after it. Each candidate start is decoded, and the longest complete value wins.
+    If no complete JSON value is found, return ``text`` unchanged.
+    """
+    decoder = json.JSONDecoder()
+    best = None
+    for i, ch in enumerate(text):
+        if ch not in "{[":
+            continue
+        try:
+            _, length = decoder.raw_decode(text, i)
+        except ValueError:
+            continue
+        if best is None or length > best[1]:
+            best = (i, length)
+    if best is None:
+        return text
+    i, length = best
+    return text[i : i + length]
+
+
 def _strip_json_fence(text: str) -> str:
     """Return ``text`` with a wrapping markdown code fence removed, if present."""
     match = _JSON_FENCE_RE.match(text)
@@ -365,7 +389,7 @@ class NativeLiteLLMAdapter:
                 )
                 response = cast(litellm.ModelResponse, response)
 
-            raw_content = _strip_json_fence(response.choices[0].message.content or "{}")
+            raw_content = _first_json_object(_strip_json_fence(response.choices[0].message.content or "{}"))
             try:
                 return _attach_raw_response(
                     response_model.model_validate_json(raw_content), response
