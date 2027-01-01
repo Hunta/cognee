@@ -41,6 +41,8 @@ async def get_max_chunk_tokens() -> int:
     # but it also can't be bigger than the embedding engine max token size
     llm_cutoff_point = get_llm_token_ceiling() // 2
     max_chunk_tokens = min(embedding_engine.max_completion_tokens, llm_cutoff_point)
+    # Runbook 2c: cap below the embedding server's physical batch size, and small enough for the LLM's structured output.
+    max_chunk_tokens = min(max_chunk_tokens, 2000)
 
     return max_chunk_tokens
 

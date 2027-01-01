@@ -1,3 +1,5 @@
+import os
+import asyncio
 from collections.abc import Coroutine
 from typing import Any, TypeVar
 
@@ -106,6 +108,19 @@ async def _fail_fast_on_quota(coro: Coroutine) -> T:
 logger = get_logger("LLMGateway")
 
 
+_LLM_GLOBAL_SLOTS = None
+
+
+async def _global_llm_slot(coro):
+    """One process-wide slot for every structured LLM call. The model serves one request at a time."""
+    global _LLM_GLOBAL_SLOTS
+    if _LLM_GLOBAL_SLOTS is None:
+        _LLM_GLOBAL_SLOTS = asyncio.Semaphore(int(os.getenv("COGNEE_LLM_GLOBAL_CONCURRENCY", "1")))
+    async with _LLM_GLOBAL_SLOTS:
+        return await coro
+
+
+
 class LLMGateway:
     """
     Class handles selection of structured output frameworks and LLM functions.
@@ -159,7 +174,7 @@ class LLMGateway:
 
         # Wrap so usage is recorded against any active session tracker.
         # No-op when no tracker is installed.
-        return _fail_fast_on_quota(_record_session_usage_after(inner, text_input=text_input))
+        return _fail_fast_on_quota(_record_session_usage_after(_global_llm_slot(inner), text_input=text_input))
 
     @staticmethod
     def supports_answer_streaming() -> bool:

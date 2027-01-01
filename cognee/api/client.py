@@ -366,6 +366,8 @@ async def exception_handler(request: Request, exc: CogneeApiError) -> JSONRespon
     return JSONResponse(status_code=status_code, content=content)
 
 
+from cognee.api.v1.compat_nodes import router as _compat_nodes_router
+app.include_router(_compat_nodes_router, prefix="/api/v1", tags=["compat-nodes"])
 app.include_router(get_auth_router(), prefix="/api/v1/auth", tags=["auth"])
 
 app.include_router(

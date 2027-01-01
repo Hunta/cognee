@@ -14,6 +14,46 @@ from cognee.tasks.graph.cascade_extract.utils.extract_nodes import extract_nodes
 from cognee.tasks.graph.extract_graph_from_data import integrate_chunk_graphs
 
 
+_LLM_CALL_SLOTS = asyncio.Semaphore(2)
+
+
+async def _bounded_gather(*aws, limit=2):
+    """Run awaitables with at most two LLM calls in flight across the whole process.
+
+    The model serves one request at a time, so a shared cap keeps the gateway queue
+    short and stops callers timing out and retrying.
+    """
+
+    async def run(a):
+        async with _LLM_CALL_SLOTS:
+            return await a
+
+    return await asyncio.gather(*(run(a) for a in aws))
+
+
+SKIPPED_LOG = "/cognee-storage/system/skipped_chunks.jsonl"
+
+
+async def _skip_bad_output(aw, empty, chunk_id, stage):
+    """Let a chunk whose model output fails schema validation be skipped, not fail the whole run.
+
+    Only ValidationError is skipped. Connection and other errors still propagate. Every skipped chunk
+    is recorded so it can be re-run.
+    """
+    from pydantic import ValidationError
+
+    try:
+        return await aw
+    except ValidationError as e:
+        import json as _json
+        import time as _time
+
+        with open(SKIPPED_LOG, "a") as f:
+            f.write(_json.dumps({"ts": _time.time(), "chunk_id": str(chunk_id), "stage": stage, "error": str(e)[:300]}) + "\n")
+        return empty() if callable(empty) else empty
+
+
+
 @task_summary("Extracted graph from {n} chunk(s)")
 async def extract_graph_from_data(
     data_chunks: list[DocumentChunk],
@@ -36,22 +76,22 @@ async def extract_graph_from_data(
     Returns:
         List of updated DocumentChunk objects with extracted graph data
     """
-    chunk_nodes = await asyncio.gather(
-        *[extract_nodes(chunk.text, n_rounds) for chunk in data_chunks]
+    chunk_nodes = await _bounded_gather(
+        *[_skip_bad_output(extract_nodes(chunk.text, n_rounds), list, chunk.id, "nodes") for chunk in data_chunks]
     )
 
-    chunk_results = await asyncio.gather(
+    chunk_results = await _bounded_gather(
         *[
-            extract_content_nodes_and_relationship_names(chunk.text, nodes, n_rounds)
+            _skip_bad_output(extract_content_nodes_and_relationship_names(chunk.text, nodes, n_rounds), lambda: ([], []), chunk.id, "names")
             for chunk, nodes in zip(data_chunks, chunk_nodes)
         ]
     )
 
     updated_nodes, relationships = zip(*chunk_results)
 
-    chunk_graphs = await asyncio.gather(
+    chunk_graphs = await _bounded_gather(
         *[
-            extract_edge_triplets(chunk.text, nodes, rels, n_rounds)
+            _skip_bad_output(extract_edge_triplets(chunk.text, nodes, rels, n_rounds), KnowledgeGraph, chunk.id, "edges")
             for chunk, nodes, rels in zip(data_chunks, updated_nodes, relationships)
         ]
     )

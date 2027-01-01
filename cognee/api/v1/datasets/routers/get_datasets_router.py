@@ -121,15 +121,15 @@ class DatasetGraphSummaryDTO(OutDTO):
 
 
 class GraphNodeDTO(OutDTO):
-    id: UUID
+    id: str
     label: str
     type: str
     properties: dict
 
 
 class GraphEdgeDTO(OutDTO):
-    source: UUID
-    target: UUID
+    source: str
+    target: str
     label: str
 
 

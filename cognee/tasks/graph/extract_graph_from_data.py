@@ -41,6 +41,27 @@ from cognee.tasks.graph.exceptions import (
 logger = get_logger("extract_graph_from_data")
 
 
+SKIPPED_CHUNK_LOG = "/cognee-storage/system/skipped_chunks.jsonl"
+
+
+async def _skip_bad_chunk(aw, graph_model, chunk_id):
+    """Skip a chunk whose model output fails schema validation, so one bad reply does not end the run.
+
+    Only ValidationError is skipped. Each skipped chunk is recorded so it can be re-run.
+    """
+    import json as _json
+    import time as _time
+
+    from pydantic import ValidationError
+
+    try:
+        return await aw
+    except ValidationError as e:
+        with open(SKIPPED_CHUNK_LOG, "a") as f:
+            f.write(_json.dumps({"ts": _time.time(), "chunk_id": str(chunk_id), "error": str(e)[:300]}) + "\n")
+        return graph_model()
+
+
 def _remove_duplicate_extracted_nodes_by_id(
     extracted_graphs: list[KnowledgeGraph],
 ) -> None:
@@ -253,12 +274,16 @@ async def extract_graph_from_data(
         with pipeline_stage("extraction"):
             chunk_graphs = await asyncio.gather(
                 *[
-                    extract_content_graph(
-                        chunk.text,
+                    _skip_bad_chunk(
+                        extract_content_graph(
+                            chunk.text,
+                            graph_model,
+                            custom_prompt=custom_prompt,
+                            temporal_hints=hints,
+                            **kwargs,
+                        ),
                         graph_model,
-                        custom_prompt=custom_prompt,
-                        temporal_hints=hints,
-                        **kwargs,
+                        chunk.id,
                     )
                     for chunk, hints in zip(data_chunks, temporal_hints)
                 ]

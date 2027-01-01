@@ -12,6 +12,28 @@ from cognee.tasks.summarization.exceptions import InvalidSummaryInputsError
 from cognee.tasks.summarization.models import TextSummary
 
 
+SKIPPED_SUMMARY_LOG = "/cognee-storage/system/skipped_chunks.jsonl"
+
+
+async def _skip_bad_summary(aw, chunk_id):
+    """Skip a chunk whose summary fails schema validation, so one bad reply does not end the run.
+
+    The chunk is recorded so its summary can be re-run. Returns an object with an empty summary.
+    """
+    import json as _json
+    import time as _time
+    from types import SimpleNamespace
+
+    from pydantic import ValidationError
+
+    try:
+        return await aw
+    except ValidationError as e:
+        with open(SKIPPED_SUMMARY_LOG, "a") as f:
+            f.write(_json.dumps({"ts": _time.time(), "chunk_id": str(chunk_id), "stage": "summary", "error": str(e)[:300]}) + "\n")
+        return SimpleNamespace(summary="")
+
+
 @task_summary("Summarized {n} chunk(s)")
 async def summarize_text(
     data_chunks: list[DocumentChunk], summarization_model: type[BaseModel] | None = None
@@ -54,7 +76,7 @@ async def summarize_text(
 
     with pipeline_stage("summarization"):
         chunk_summaries = await asyncio.gather(
-            *[extract_summary(chunk.text, summarization_model) for chunk in data_chunks]
+            *[_skip_bad_summary(extract_summary(chunk.text, summarization_model), chunk.id) for chunk in data_chunks]
         )
 
     summaries = [
