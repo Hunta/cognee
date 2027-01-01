@@ -702,3 +702,62 @@ async def test_native_validation_error_routes_to_json_fallback(_clean_demotions)
     # fallback — NOT a tenacity re-send of the native request.
     assert mock_acompletion.call_count == 2
     assert mock_acompletion.call_args_list[1].kwargs["response_format"] == {"type": "json_object"}
+
+
+# ---- LLM_INSTRUCTOR_MODE (endpoint enforces json_schema) ----
+
+
+def _client_for_mode(monkeypatch, mode: str, model: str = "openai/some-local-model"):
+    from cognee.infrastructure.llm.config import LLMConfig
+    from cognee.infrastructure.llm.structured_output_framework.litellm_native import (
+        get_native_client as factory,
+    )
+
+    config = LLMConfig(
+        llm_provider="custom",
+        llm_model=model,
+        llm_endpoint="http://llm.invalid/v1",
+        llm_api_key="test-key",
+        llm_instructor_mode=mode,
+    )
+    monkeypatch.setattr(factory, "get_llm_context_config", lambda: config)
+    factory._warn_unused_instructor_mode.cache_clear()
+    return factory.get_native_client()
+
+
+async def _sent_request(adapter):
+    mock_acompletion = AsyncMock(return_value=_make_mock_response('{"name": "Eve", "age": 22}'))
+    with patch("litellm.acompletion", mock_acompletion):
+        await adapter.acreate_structured_output(
+            text_input="Tell me about Eve",
+            system_prompt="Extract person info.",
+            response_model=PersonModel,
+        )
+    assert mock_acompletion.call_count == 1
+    return mock_acompletion.call_args.kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["openai/some-local-model", "openai/gpt-5-mini"])
+async def test_json_schema_mode_sends_schema_in_prompt_and_response_format(monkeypatch, model):
+    sent = await _sent_request(_client_for_mode(monkeypatch, "JSON_SCHEMA_MODE", model))
+
+    schema = PersonModel.model_json_schema()
+    assert sent["response_format"]["type"] == "json_schema"
+    assert sent["response_format"]["json_schema"]["schema"] == schema
+    assert json.dumps(schema, indent=2) in sent["messages"][0]["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["", "tool_call"])
+async def test_other_modes_leave_unknown_models_on_json_object(monkeypatch, mode):
+    from cognee.infrastructure.llm.structured_output_framework.litellm_native import (
+        get_native_client as factory,
+    )
+
+    with patch.object(factory.logger, "warning") as warning:
+        sent = await _sent_request(_client_for_mode(monkeypatch, mode))
+
+    assert sent["response_format"] == {"type": "json_object"}
+    # An unused value is reported, an unset one is not.
+    assert warning.call_count == (1 if mode else 0)

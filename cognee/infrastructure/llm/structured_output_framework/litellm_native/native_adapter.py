@@ -12,6 +12,10 @@ Two paths, chosen per model via ``litellm.supports_response_schema``:
   object, injects the schema into the prompt, validates, and on failure feeds
   the validation error back so the model can self-correct.
 
+``LLM_INSTRUCTOR_MODE=json_schema_mode`` states that the endpoint enforces a
+``json_schema`` response format, whatever LiteLLM knows about the model. Every
+structured call then sends the schema in ``response_format`` *and* in the prompt.
+
 Retry/error handling mirrors the legacy per-provider adapters: transient errors (incl.
 rate limits) retry with backoff, while auth and quota/budget exhaustion (mapped
 to ``LLMPaymentRequiredError``) are terminal; content-policy violations fall back
@@ -207,6 +211,7 @@ class NativeLiteLLMAdapter:
         transcription_model: str | None = None,
         image_transcribe_model: str | None = None,
         azure_ad_token_provider: Callable[[], str] | None = None,
+        enforce_json_schema: bool = False,
     ) -> None:
         self.name = name
         self.model = model
@@ -224,6 +229,7 @@ class NativeLiteLLMAdapter:
         self.transcription_model = transcription_model or model
         self.image_transcribe_model = image_transcribe_model or model
         self.azure_ad_token_provider = azure_ad_token_provider
+        self.enforce_json_schema = enforce_json_schema
 
     def _primary_auth_kwargs(self) -> dict[str, Any]:
         """Credentials the primary model needs besides ``api_key``, as litellm kwargs."""
@@ -324,9 +330,12 @@ class NativeLiteLLMAdapter:
         api_key: str | None,
         endpoint: str | None,
         api_version: str | None,
+        response_format: dict | None = None,
         **merged_kwargs: Any,
     ) -> BaseModel:
-        """Ask for a JSON object with the schema injected into the prompt.
+        """Ask for JSON with the schema injected into the prompt.
+
+        ``response_format`` defaults to a plain JSON object.
 
         On a validation failure we retry up to ``_MAX_VALIDATION_RETRIES`` times,
         feeding the error back so the model can self-correct.
@@ -357,7 +366,7 @@ class NativeLiteLLMAdapter:
                         {"role": "system", "content": augmented_system_prompt},
                         {"role": "user", "content": user_content},
                     ],
-                    response_format={"type": "json_object"},
+                    response_format=response_format or {"type": "json_object"},
                     api_key=api_key,
                     api_base=endpoint,
                     api_version=api_version,
@@ -398,7 +407,21 @@ class NativeLiteLLMAdapter:
         api_version: str | None,
         **merged_kwargs: Any,
     ) -> BaseModel:
-        """Route to the schema-native or json-object path based on the model."""
+        """Route by the endpoint setting first, then by what LiteLLM knows of the model."""
+        if self.enforce_json_schema:
+            # The schema goes in the prompt too: response_format alone does not
+            # show the model the field descriptions, and replies came back empty.
+            return await self._acreate_json_fallback(
+                text_input,
+                system_prompt,
+                response_model,
+                model=model,
+                api_key=api_key,
+                endpoint=endpoint,
+                api_version=api_version,
+                response_format=_nonstrict_response_format(response_model),
+                **merged_kwargs,
+            )
         if _supports_native_schema(model):
             demotion_key = (model, response_model.__name__)
             attempts = [False] if demotion_key in _NONSTRICT_DEMOTIONS else [True, False]

@@ -45,6 +45,19 @@ _LITELLM_PROVIDER_PREFIX = {
     "bedrock": "bedrock",
 }
 
+# The one LLM_INSTRUCTOR_MODE value this framework acts on.
+_JSON_SCHEMA_MODE = "json_schema_mode"
+
+
+@lru_cache(maxsize=16)
+def _warn_unused_instructor_mode(mode: str) -> None:
+    """Say once per value that this framework does not act on ``mode``."""
+    logger.warning(
+        "LLM_INSTRUCTOR_MODE=%s has no effect with the litellm_native framework; only %s does.",
+        mode,
+        _JSON_SCHEMA_MODE,
+    )
+
 
 @lru_cache(maxsize=256)
 def _qualify_model(model: str, provider: str) -> str:
@@ -105,6 +118,10 @@ def get_native_client(raise_api_key_error: bool = True) -> NativeLiteLLMAdapter:
     user_max = llm_config.llm_max_completion_tokens
     max_completion_tokens = min(model_max, user_max) if model_max is not None else user_max
 
+    instructor_mode = (getattr(llm_config, "llm_instructor_mode", None) or "").strip().lower()
+    if instructor_mode and instructor_mode != _JSON_SCHEMA_MODE:
+        _warn_unused_instructor_mode(instructor_mode)
+
     return NativeLiteLLMAdapter(
         # Under managed identity the token is the credential; no key goes alongside it.
         api_key=None if use_managed_identity else api_key or "",
@@ -119,4 +136,5 @@ def get_native_client(raise_api_key_error: bool = True) -> NativeLiteLLMAdapter:
         transcription_model=_qualify_model(llm_config.transcription_model, provider),
         image_transcribe_model=_qualify_model(llm_config.image_transcribe_model, provider) or None,
         azure_ad_token_provider=azure_ad_token_provider,
+        enforce_json_schema=instructor_mode == _JSON_SCHEMA_MODE,
     )
