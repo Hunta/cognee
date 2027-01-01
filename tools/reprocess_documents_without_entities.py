@@ -1,9 +1,10 @@
-"""Let cognify process documents again that finished without any entity.
+"""Let cognify process finished documents again: no entity, or a skipped chunk.
 
 Cognify skips a document it has marked finished, also when extraction returned an
 empty graph for it. This tool works in two steps and never calls an LLM:
 
     select --out ids.json        list the finished documents without an entity
+        --skipped-log FILE       and those with a chunk listed in FILE
     reset --ids ids.json         count what would be reset (dry run)
     reset --ids ids.json --apply clear their finished cognify stamp
 
@@ -12,6 +13,12 @@ next ``--limit`` batch takes other documents, also after cognify finished the
 earlier ones again. Keep using the same file between batches: a new ``select``
 starts without that record and lists again any document that still has no entity.
 A reset document whose cognify fails stays unfinished, so the next cognify takes it.
+
+A chunk whose reply fails validation is skipped, logged to
+``skipped_chunks.jsonl`` and its document is marked finished, also when its other
+chunks gave entities. ``--skipped-log`` selects such documents too. Move the log
+aside first and select from the moved file: new skips then start a new log, and
+documents already processed again are not selected a second time.
 
 Then run cognify on the dataset as usual. It processes the reset documents and
 skips the rest. No chunk, vector or raw file is deleted.
@@ -28,6 +35,8 @@ import argparse
 import asyncio
 import json
 import os
+import sys
+from collections import Counter
 from collections.abc import Callable
 from uuid import UUID
 
@@ -49,8 +58,21 @@ def _finished(data: Data, dataset_id: str) -> bool:
     return is_data_item_completed(status.get(dataset_id))
 
 
-async def _documents_in_graph() -> tuple[dict[str, int], set[str]]:
-    """Chunk count per document id, and the ids of documents with an entity."""
+def _skipped_chunk_ids(path: str) -> set[str]:
+    """Chunk ids in a skipped_chunks.jsonl file. A line cut off mid-write is ignored."""
+    ids = set()
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            try:
+                ids.add(str(json.loads(line)["chunk_id"]))
+            except (ValueError, KeyError, TypeError):
+                if line.strip():
+                    print(f"ignored an unreadable line in {path}", file=sys.stderr)
+    return ids
+
+
+async def _documents_in_graph() -> tuple[dict[str, str], set[str]]:
+    """Document id per chunk id, and the ids of documents with an entity."""
     nodes, edges = await (await get_graph_engine()).get_graph_data()
     types = {str(node_id): properties.get("type") for node_id, properties in nodes}
 
@@ -65,16 +87,15 @@ async def _documents_in_graph() -> tuple[dict[str, int], set[str]]:
         elif types.get(target) in ENTITY_TYPES:
             chunks_with_entity.add(source)
 
-    chunk_counts: dict[str, int] = {}
-    for document in document_of_chunk.values():
-        chunk_counts[document] = chunk_counts.get(document, 0) + 1
     with_entity = {
         document_of_chunk[chunk] for chunk in chunks_with_entity if chunk in document_of_chunk
     }
-    return chunk_counts, with_entity
+    return document_of_chunk, with_entity
 
 
-async def select_documents() -> dict:
+async def select_documents(skipped_log: str | None = None) -> dict:
+    skipped = _skipped_chunk_ids(skipped_log) if skipped_log else set()
+    found: set[str] = set()
     async with get_relational_engine().get_async_session() as session:
         datasets = (await session.execute(select(Dataset))).scalars().all()
 
@@ -89,17 +110,26 @@ async def select_documents() -> dict:
             continue
 
         async with set_database_global_context_variables(dataset.id, dataset.owner_id):
-            chunk_counts, with_entity = await _documents_in_graph()
+            document_of_chunk, with_entity = await _documents_in_graph()
+        chunk_counts = Counter(document_of_chunk.values())
+        found |= skipped & document_of_chunk.keys()
+        with_skip = {document_of_chunk[i] for i in skipped & document_of_chunk.keys()}
 
         # A document with no chunk here is only counted: the wrong or an empty
         # graph would otherwise select every document.
-        empty = sorted(i for i in finished if i in chunk_counts and i not in with_entity)
+        chosen = sorted(
+            i for i in finished if i in chunk_counts and (i not in with_entity or i in with_skip)
+        )
         totals["finished"] += len(finished)
         totals["not_in_graph"] += sum(i not in chunk_counts for i in finished)
-        totals["selected"] += len(empty)
-        totals["selected_chunks"] += sum(chunk_counts[i] for i in empty)
-        if empty:
-            selected[dataset_id] = empty
+        totals["selected"] += len(chosen)
+        totals["selected_chunks"] += sum(chunk_counts[i] for i in chosen)
+        if chosen:
+            selected[dataset_id] = chosen
+
+    if skipped_log:
+        totals["skipped_chunks"] = len(skipped)
+        totals["skipped_chunks_not_found"] = len(skipped - found)
 
     return {"totals": totals, "datasets": selected}
 
@@ -157,7 +187,9 @@ def _positive(value: str) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("select").add_argument("--out", required=True)
+    select_command = commands.add_parser("select")
+    select_command.add_argument("--out", required=True)
+    select_command.add_argument("--skipped-log")
     reset = commands.add_parser("reset")
     reset.add_argument("--ids", required=True)
     reset.add_argument("--apply", action="store_true")
@@ -165,7 +197,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.command == "select":
-        result = asyncio.run(select_documents())
+        result = asyncio.run(select_documents(args.skipped_log))
         _write(args.out, result)
         print(json.dumps(result["totals"]))
     else:
